@@ -86,6 +86,7 @@ jobs:
 
 
       - name: execute py script # run the run.py to get the latest data
+        id: generate
         run: |
               python boeien_generator.py
         env:
@@ -125,3 +126,13 @@ jobs:
         uses: EndBug/add-and-commit@v11
         with:
           message: "Automatic github data refresh"
+
+      # A region whose source failed is skipped so the others still get published.
+      # Fail the run afterwards so the skipped region is not missed (GitHub mails failed runs).
+      - name: Fail when a region was skipped
+        if: steps.generate.outputs.failed_sources != ''
+        env:
+          FAILED_SOURCES: ${{ steps.generate.outputs.failed_sources }}
+        run: |
+          echo "::error::Buoy data not refreshed for: $FAILED_SOURCES (source download or conversion failed, see the 'execute py script' step)"
+          exit 1
