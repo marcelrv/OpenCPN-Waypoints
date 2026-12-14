@@ -14,7 +14,9 @@ __version__ = "1.0.1"
 
 import errno
 import os
+import sys
 import time
+import traceback
 import xml.etree.ElementTree as mod_etree
 
 import gpxpy
@@ -236,28 +238,45 @@ def saveGPX(gpx, fn):
     print(f'GPX with {str(waypoints)} points exported to {fn}')
 
 
-if __name__ == "__main__":
-    _UseScale = True
-    _ScaleMin = 100000
+_UseScale = True
+_ScaleMin = 100000
 
-    for boeien_bestand in [nederland, friesland]:
-        update_source_data(boeien_bestand.source_filename, boeien_bestand.url)
-        process_gml(boeien_bestand.source_filename, boeien_bestand.outputFileName, boeien_bestand.field_mapping,
-                    boeien_bestand.icon_mapping, boeien_bestand.epsg)
 
-        # post processing as it is unclear how to do in with gdal
-        gpx_file = open(boeien_bestand.outputFileName, 'r')
+def generate(boeien_bestand: BoeienSource):
+    update_source_data(boeien_bestand.source_filename, boeien_bestand.url)
+    process_gml(boeien_bestand.source_filename, boeien_bestand.outputFileName, boeien_bestand.field_mapping,
+                boeien_bestand.icon_mapping, boeien_bestand.epsg)
+
+    # post processing as it is unclear how to do in with gdal
+    with open(boeien_bestand.outputFileName, 'r') as gpx_file:
         gpx = gpxpy.parse(gpx_file)
-        create_GPXheader(gpx)
-        gpx.waypoints = sorted(gpx.waypoints, key=lambda w:
-                               str(w.name) + str(w.latitude + w.longitude))
-        gpx.description = '%s buoys based on RWS data. Use associated user icons to display buoys shape correctly' \
-            % boeien_bestand.name
-        if _UseScale:
-            root = create_GPX_namespace(gpx, _ScaleMin)
-            for gpx_wps in gpx.waypoints:
-                gpx_wps.extensions.append(root)
-        saveGPX(gpx, boeien_bestand.outputFileName)
+    create_GPXheader(gpx)
+    gpx.waypoints = sorted(gpx.waypoints, key=lambda w:
+                           str(w.name) + str(w.latitude + w.longitude))
+    gpx.description = '%s buoys based on RWS data. Use associated user icons to display buoys shape correctly' \
+        % boeien_bestand.name
+    if _UseScale:
+        root = create_GPX_namespace(gpx, _ScaleMin)
+        for gpx_wps in gpx.waypoints:
+            gpx_wps.extensions.append(root)
+    saveGPX(gpx, boeien_bestand.outputFileName)
+
+
+if __name__ == "__main__":
+    sources = [nederland, friesland]
+    failed = []
+    for boeien_bestand in sources:
+        try:
+            generate(boeien_bestand)
+        except Exception as e:
+            failed.append(boeien_bestand.name)
+            # Leave no partial output behind: the catalog step then skips this
+            # region and the previously published file stays in the release.
+            if os.path.exists(boeien_bestand.outputFileName):
+                os.remove(boeien_bestand.outputFileName)
+            traceback.print_exc()
+            print(f'::warning::Skipped {boeien_bestand.name} buoys, keeping the last published file: {e}',
+                  flush=True)
 
     print('All used icons:')
     for input_filename, all_icons in all_icons_allFiles.items():
@@ -271,3 +290,7 @@ if __name__ == "__main__":
         for m in sorted(missing):
             print("('%s' , '0')," % m)
 
+    if failed:
+        print(f'Failed to generate: {", ".join(failed)}')
+        if len(failed) == len(sources):
+            sys.exit(1)
