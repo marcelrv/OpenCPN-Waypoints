@@ -27,6 +27,8 @@ from zoneinfo import ZoneInfo
 import gpxpy
 import gpxpy.gpx
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 # Operating rule From/To are instants on 2000-01-01, Dutch local time
 DUTCH_TIME = ZoneInfo('Europe/Amsterdam')
@@ -35,7 +37,40 @@ baseURL = 'https://www.vaarweginformatie.nl/wfswms/dataservice/1.3/'
 workingFolder = './working/'
 debugging = False
 max_age = 60 * 60 * 24  # 24h
-REQUEST_TIMEOUT = (10, 120)  # (connect, read) seconds
+# (connect, read) seconds. The connect timeout includes the TLS handshake,
+# which vaarweginformatie.nl sometimes takes more than 10 s to complete.
+REQUEST_TIMEOUT = (30, 120)
+
+# A run makes ~200 requests, so retry transient failures (timeouts, 5xx)
+# a few times with backoff (2, 4, 8 s) before giving up and failing the run.
+# Retry-After is ignored so the server cannot stretch the waits: this job holds
+# the release slot shared with the Boeien workflow.
+session = requests.Session()
+session.mount('https://', HTTPAdapter(max_retries=Retry(
+    total=3, backoff_factor=2, status_forcelist=[429, 500, 502, 503, 504],
+    allowed_methods=['GET'], respect_retry_after_header=False)))
+# The adapter retries above end once the response headers arrive; requests reads
+# the body afterwards. Retry a stalled or broken body read separately.
+BODY_RETRIES = 2
+
+
+def get_json(url):
+    """GET url and return the decoded JSON; failures that persist are raised."""
+    for attempt in range(BODY_RETRIES + 1):
+        response = session.get(url, timeout=REQUEST_TIMEOUT, stream=True)
+        response.raise_for_status()
+        try:
+            response.content  # read the whole body
+        except (requests.exceptions.ConnectionError,
+                requests.exceptions.ChunkedEncodingError) as e:
+            response.close()
+            if attempt == BODY_RETRIES:
+                raise
+            wait = 2 ** (attempt + 1)
+            print(f'Reading {url} failed ({e}), retrying in {wait} s', flush=True)
+            time.sleep(wait)
+            continue
+        return response.json()
 
 
 class BridgeInfo:
@@ -424,10 +459,8 @@ def download_geo_data(geotype, geogeneration):
     while not download_done:
         url = baseURL + str(geogeneration) + '/' + geotype + \
             '?offset=' + str(counter) + '&count=100'
-        response = requests.get(url, timeout=REQUEST_TIMEOUT)
-        response.raise_for_status()
         # access JSOn content
-        jsonResponse = response.json()
+        jsonResponse = get_json(url)
 
         if debugging:
             print("Downloading JSON response for " + url)
@@ -483,9 +516,7 @@ if __name__ == "__main__":
 
     os.makedirs(workingFolder, exist_ok=True)
 
-    response = requests.get(baseURL + 'geogeneration', timeout=REQUEST_TIMEOUT)
-    response.raise_for_status()
-    geoInfo = response.json()
+    geoInfo = get_json(baseURL + 'geogeneration')
 
     def cache_path(geotype):
         # keyed by geogeneration so a cache from an older generation is never reused
@@ -504,9 +535,7 @@ if __name__ == "__main__":
     print('Already up-to-date. Forcing update due to command line argument provided.')
 
 #    download all available info instead of required only
-    response = requests.get(baseURL + 'geotype', timeout=REQUEST_TIMEOUT)
-    response.raise_for_status()
-    geotypes = response.json()
+    geotypes = get_json(baseURL + 'geotype')
     print(f"Available geotypes:\r\n {json.dumps(geotypes,indent=2)}")
     # comment below line to download all geotypes
     geotypes = ['bridge', 'operatingtimes', 'radiocallinpoint', 'lock',

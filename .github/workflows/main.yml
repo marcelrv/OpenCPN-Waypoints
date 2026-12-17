@@ -37,6 +37,11 @@ jobs:
     steps:
       # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
       - uses: actions/checkout@v7
+        with:
+          # Check out the branch tip, not the commit that triggered the run: a run
+          # queued behind the other refresh workflow would otherwise push from a stale
+          # commit and get rejected (non-fast-forward)
+          ref: ${{ github.ref_name }}
 
       - name: setup python
         uses: actions/setup-python@v7

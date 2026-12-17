@@ -292,5 +292,10 @@ if __name__ == "__main__":
 
     if failed:
         print(f'Failed to generate: {", ".join(failed)}')
+        # Let a later workflow step fail the run once the other regions are published
+        github_output = os.environ.get('GITHUB_OUTPUT')
+        if github_output:
+            with open(github_output, 'a', encoding='utf-8') as f:
+                f.write(f'failed_sources={", ".join(failed)}\n')
         if len(failed) == len(sources):
             sys.exit(1)
