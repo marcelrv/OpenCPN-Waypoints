@@ -35,6 +35,29 @@ DUTCH_TIME = ZoneInfo('Europe/Amsterdam')
 
 baseURL = 'https://www.vaarweginformatie.nl/wfswms/dataservice/1.3/'
 workingFolder = './working/'
+# Meaning of OperatingRule['Recommendation'], official labels (ERecommendation) from
+# https://www.vaarweginformatie.nl/frp/assets/translations/nl.json
+RECOMMENDATIONS = {
+    'AFSC': 'Afschutten',
+    'AFVT': 'Afvaart',
+    'BERP': 'Uitsluitend voor beroepsvaart',
+    'BSCH': 'Begeleide scheepvaart',
+    'BVAF': 'Uitsl. beroepsvaart op afroep',
+    'ETAA': 'Eindtijd afhankelijk aanbod',
+    'FACO': 'Facultatieve opening',
+    'GEEN': 'Geen bediening',
+    'HAR': 'Alleen richting Haringvliet',
+    'KAN': 'Alleen richting kanaal',
+    'KONV': 'Konvooivaart',
+    'OPEN': 'Staat (in het algemeen) open',
+    'OPSC': 'Opschutten',
+    'OPVT': 'Opvaart',
+    'RECR': 'Recreatievaart',
+    'STDU': 'Alleen de stad uit',
+    'VERZ': 'Alleen op afroep',
+    'ZELF': 'Zelfbediening',
+    'ZUID': 'Alleen zuidgaand',
+}
 debugging = False
 max_age = 60 * 60 * 24  # 24h
 # (connect, read) seconds. The connect timeout includes the TLS handshake,
@@ -89,10 +112,15 @@ class BridgeInfo:
             if rec.get('Id') == id:
                 return rec
 
-    def find_child(self, data, id):
-        for rec in data:
-            if rec.get('ParentId') == id:
-                return rec
+    def get_vhf_channels(self, parent_id):
+        """Return the VHF channels of all call-in points of an object, without duplicates.
+
+        None if the object has no call-in point.
+        """
+        points = [rec for rec in self.radiocallinpoint if rec.get('ParentId') == parent_id]
+        if not points:
+            return None
+        return list(dict.fromkeys(ch for rec in points for ch in rec.get('VhfChannels') or []))
 
     def get_openings_for_bridge(self, bridge_id):
         """Return opening records for a bridge/lock, sorted by opening Number."""
@@ -127,13 +155,7 @@ class BridgeInfo:
                     ' tot ' + OperatingPeriod['End'][2:] + '-' + OperatingPeriod['End'][:2] + note + ':\r\n'
 
                 for OperatingRule in sorted(OperatingPeriod['OperatingRules'], key=self.operatinghours_sort_key):
-                    if OperatingRule.get('From') is not None and \
-                            OperatingRule.get('To') is not None and OperatingRule.get('From') > 0:
-                        openingDescription += '   ' + \
-                            datetime.datetime.fromtimestamp(OperatingRule['From'] / 1000.0, tz=DUTCH_TIME).strftime('%H:%M') + \
-                            ' - ' + datetime.datetime.fromtimestamp(OperatingRule['To'] / 1000.0, tz=DUTCH_TIME).strftime('%H:%M') + ': '
-                    else:
-                        openingDescription += '   Gesloten: '
+                    openingDescription += '   ' + format_operating_slot(OperatingRule) + ': '
                     if OperatingRule.get('IsMonday'):
                         openingDescription += 'Ma, '
                     if OperatingRule.get('IsTuesday'):
@@ -247,9 +269,9 @@ class BridgeInfo:
                     gpx_wps.symbol = "Landmarks-Bridge1"
             else:
                 gpx_wps.symbol = "Circle"
-            radiopoint = self.find_child(self.radiocallinpoint, radio_record.get('Id'))
-            if radiopoint is not None:
-                description.append('VHF:     ' + ','.join(radiopoint.get('VhfChannels') or []))
+            vhf_channels = self.get_vhf_channels(radio_record.get('Id'))
+            if vhf_channels is not None:
+                description.append('VHF:     ' + ','.join(vhf_channels))
             if geo_object.get('PhoneNumber') is not None:
                 description.append('Contact PhoneNumber:' + geo_object.get('PhoneNumber'))
             administration = find_related(geo_object, self.related, 'AdministrationId')
@@ -270,7 +292,7 @@ class BridgeInfo:
             gpx_wps.link_text = name + ' online info'
             if extraInfoInName and geotype == 'bridge':
                 name_lines = [name]
-                vhf_str = ','.join(radiopoint.get('VhfChannels') or []) if radiopoint is not None else ''
+                vhf_str = ','.join(vhf_channels or [])
                 phone_str = geo_object.get('PhoneNumber') or \
                     (administration.get('PhoneNumber') if administration is not None else None) or ''
                 contact_str = vhf_str if vhf_str else phone_str
@@ -372,6 +394,22 @@ class RadioInfo:
                    float(pnt[1]) < to_Coord[0] and float(pnt[0]) < to_Coord[1]:
                     gpx.waypoints.append(gpx_wps)
         return gpx
+
+
+def format_operating_slot(rule):
+    """Format times and meaning of an operating rule, e.g. '09:00 - 16:00 (Alleen op afroep)'.
+
+    An unknown recommendation code is printed as it is.
+    """
+    code = rule.get('Recommendation')
+    meaning = RECOMMENDATIONS.get(code, code)
+    if rule.get('From') is None or rule.get('To') is None or rule['From'] <= 0:
+        return meaning or 'Gesloten'
+    start, end = (datetime.datetime.fromtimestamp(rule[key] / 1000.0, tz=DUTCH_TIME).strftime('%H:%M')
+                  for key in ('From', 'To'))
+    if code == 'GEEN' and start == '00:00' and end in ('23:59', '00:00'):
+        return meaning  # no service all day, times would read as open
+    return f'{start} - {end}' + (f' ({meaning})' if meaning else '')
 
 
 def format_opening_dim(opening):
